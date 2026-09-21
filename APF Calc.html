@@ -89,11 +89,19 @@
   .readout{margin-top:8px;padding:8px 10px;border:1px solid var(--border);background:var(--panel);color:var(--text);font-size:0.9rem}
   .debug{font-size:0.85rem;color:var(--text-muted);margin-top:8px}
   .inline-primary{color:#6fdc6f;font-weight:800}
+  .mode-toggle{padding:8px 16px;border:1px solid var(--border);background:var(--panel);color:var(--text);border-radius:6px;cursor:pointer;font-weight:700;transition:all 0.15s ease}
+  .mode-toggle.active{background-color:#2e9b55;color:#fff;border-color:#2e9b55;box-shadow:0 0 0 1px rgba(46,155,85,0.25)}
+  body.delay-only .apf-only-control{display:none !important}
+  body.delay-only #badges{display:none !important}
+  body.delay-only #apfEditRow{display:none !important}
   h3{color:var(--text)}
 </style>
 </head>
 <body>
 
+<div class="row compact-row" style="margin-bottom:10px">
+  <button id="delayOnlyBtn" class="mode-toggle" type="button" aria-pressed="false">Delay Only</button>
+</div>
 
 <div class="row">
   <div>
@@ -133,7 +141,7 @@
   <span class="small">Delay target follows first arrival.</span>
 </div>
 
-<div class="row compact-row">
+<div class="row compact-row apf-only-control">
   <label>APF Model:
     <select id="apfModel" style="width:140px">
       <option value="parametric" selected>Parametric</option>
@@ -144,7 +152,7 @@
     </select>
   </label>
   </div>
-  <div class="row compact-row">
+  <div class="row compact-row apf-only-control">
   <label>f0 sweep min (Hz): <input id="fmin" type="number" value="20"></label>
   <label>f0 sweep max (Hz): <input id="fmax" type="number" value="320"></label>
   <label>Qmin: <input id="qmin" type="number" value="0.3" step="0.1"></label>
@@ -160,17 +168,17 @@
   </label>
       <option value="plot">Plot-grid residual</option>
 -->
-  <label>Apply APF to:
+  <label class="apf-only-control">Apply APF to:
     <select id="applyTo">
       <option value="sub" selected>Sub only</option>
       <option value="main">Main only</option>
       <option value="both" >Both</option>
     </select>
   </label>
-  <label class="small"><input id="useCohWeighting" type="checkbox" checked> Use coherence weighting</label>
-  <button  style=
-        "background-color: green; 
-        color: white;" id="run">Align</button>
+  <label class="small apf-only-control"><input id="useCohWeighting" type="checkbox" checked> Use coherence weighting</label>
+</div>
+<div class="row compact-row" style="margin-top:6px; justify-content:flex-start;">
+  <button style="background-color: green; color: white;" id="run">Align</button>
 </div>
 
 
@@ -254,7 +262,7 @@
   </label>
   <button id="applyDelayBtn">Apply/Preview delay</button>
   <button id="undoDelayBtn" disabled>Reset to recommended</button>
-  <label class="small"><input id="bypassApf" type="checkbox"> Bypass APF</label>
+  <label class="small apf-only-control"><input id="bypassApf" type="checkbox"> Bypass APF</label>
   <label class="small"><input id="fixDelay" type="checkbox"> Fix delay</label>
   <label class="small"><input id="bypassDelay" type="checkbox"> Bypass delay</label>
   <label style="margin-left:12px" class="small">Sample rate:
@@ -1223,7 +1231,30 @@ function formatFirstArrivalDelayText(tauWithApf, tauBypassed){
     ' | APF bypassed: ' + fmt2(secToMs(bypassed.delaySec)) + ' ms on ' + (bypassed.target === 'sub' ? 'Sub' : 'Main');
 }
 
+function isDelayOnlyMode(){
+  const btn = elById('delayOnlyBtn');
+  return !!(btn && btn.classList.contains('active'));
+}
+
+function setDelayOnlyMode(active){
+  const enabled = !!active;
+  const btn = elById('delayOnlyBtn');
+  if(btn){
+    btn.classList.toggle('active', enabled);
+    btn.setAttribute('aria-pressed', String(enabled));
+  }
+  document.body.classList.toggle('delay-only', enabled);
+  if(elById('plotUseApf')) elById('plotUseApf').checked = !enabled;
+  if(elById('bypassApf')) elById('bypassApf').checked = enabled;
+  if(enabled){
+    if(elById('plotMinHz')) elById('plotMinHz').value = '20';
+    if(elById('plotMaxHz')) elById('plotMaxHz').value = '20000';
+    getPlotScaleRange();
+  }
+}
+
 function isPlotApfEnabled(){
+  if(isDelayOnlyMode()) return false;
   if(elById('plotUseApf')) return !!elById('plotUseApf').checked;
   return !(elById('bypassApf') && elById('bypassApf').checked);
 }
@@ -2347,6 +2378,7 @@ if(runBtn) runBtn.onclick = ()=> {
     const applyTo = document.getElementById('applyTo').value;
     const Qmin = parseFloat(document.getElementById('qmin').value) || 0.3;
     const Qmax = parseFloat(document.getElementById('qmax').value) || 3.0;
+    const delayOnly = isDelayOnlyMode();
 
     if(!mainParsed || !subParsed){ outEl.textContent = 'Upload both main and sub files.'; return; }
 
@@ -2381,11 +2413,115 @@ if(runBtn) runBtn.onclick = ()=> {
 
     const applyMain = (applyTo === 'main');
     const applySub  = (applyTo === 'sub');
-    if(applyTo === 'both'){
+    if(applyTo === 'both' && !delayOnly){
       outEl.textContent =
         'For relative main/sub alignment, a single 2nd-order APF must be applied to one side only. ' +
         'Applying the same APF to both channels does not change their phase difference. ' +
         'Set "Apply APF to" = Main only or Sub only.';
+      return;
+    }
+
+    if(delayOnly){
+      const plotScale = getPlotScaleRange();
+      const plotFmin = plotScale.minHz;
+      const plotFmax = plotScale.maxHz;
+      const pts = 900;
+      const freqsPlot = new Array(pts);
+      for(let i=0;i<pts;i++){
+        freqsPlot[i] = plotFmin*Math.pow(plotFmax/plotFmin, i/(pts-1));
+      }
+
+      const mainPlotRadFull = interpPhaseUnwrapped(mainParsed.cols, mainFreqIdx, mainPhaseIdx, freqsPlot, false);
+      const subPlotRadFull  = interpPhaseUnwrapped(subParsed.cols,  subFreqIdx,  subPhaseIdx,  freqsPlot, false);
+      const mainPlotDeg = mainPlotRadFull.map(v => isFinite(v) ? rad2deg(v) : null);
+      const subPlotDeg  = subPlotRadFull.map(v => isFinite(v) ? rad2deg(v) : null);
+      const mainMagPlot = interpNumericColumnGapAware(mainParsed.cols, mainFreqIdx, mainMagIdx, freqsPlot);
+      const subMagPlot = interpNumericColumnPreserveNullGaps(subParsed.cols, subFreqIdx, subMagIdx, freqsPlot);
+      const subCohPlot = interpNumericColumnPreserveNullGaps(subParsed.cols, subFreqIdx, subCohIdx, freqsPlot);
+      const subCoherenceMask = buildCoherenceKeepMaskAbovePassband(freqsPlot, subMagPlot, subCohPlot, getCoherenceThreshold(), true);
+      const subKeepMask = applySubFrequencyCutoffMask(freqsPlot, subCoherenceMask, getSubMaxHz(false));
+      const subMagPlotMasked = applyKeepMask(subMagPlot, subKeepMask);
+
+      const mainAtFcRad = interpLinear(freqsPlot, mainPlotRadFull, fc);
+      const subAtFcRad = interpLinear(freqsPlot, subPlotRadFull, fc);
+      const mainWrapped = wrapDeg180(rad2deg(mainAtFcRad));
+      const subWrapped = wrapDeg180(rad2deg(subAtFcRad));
+      const phaseDiffWrapped = wrapDeg180(mainWrapped - subWrapped);
+      const pathInfo = calculatePathOffset();
+      const tauPhaseOnly = tauFromPhaseDiffAtFc(phaseDiffWrapped, fc);
+      const period = 1 / fc;
+      const firstArrivalTarget = getFirstArrivalTarget();
+      let tauNoApf = pathInfo.signedOffsetSec;
+      let minDistNoApf = Infinity;
+      for (let n = -5; n <= 5; n++) {
+        const testTau = tauPhaseOnly + n * period;
+        if (firstArrivalTarget === 'sub' && testTau < 0) continue;
+        if (firstArrivalTarget === 'main' && testTau > 0) continue;
+        const dist = Math.abs(testTau - pathInfo.signedOffsetSec);
+        if (dist < minDistNoApf) {
+          minDistNoApf = dist;
+          tauNoApf = testTau;
+        }
+      }
+      const tau = tauNoApf;
+      const recNoApf = getRecommendedDelayFromTauSub(tauNoApf);
+      const firstNoApf = getDelayForFirstArrival(tauNoApf);
+      const userNoApf = getDelayForCurrentTarget(tauNoApf);
+      const target = userNoApf.target;
+      const tauApplied = userNoApf.delaySec;
+      const residualFinal = computeResidualAtFcWithDelay(mainWrapped, subWrapped, fc, tauApplied, target);
+      const delayMsValue = fmt2(secToMs(userNoApf.delaySec));
+
+      document.getElementById('badges').style.display = 'none';
+      document.getElementById('apfEditRow').style.display = 'none';
+      document.getElementById('delayMs').value = delayMsValue;
+      document.getElementById('tauRecInfo').textContent = formatFirstArrivalDelayText(tauNoApf, tauNoApf);
+
+      outEl.innerHTML =
+        '<strong>Delay Only mode: APF disabled.</strong><br>' +
+        '<strong>Distance & Path Offset:</strong><br>' +
+        '  Distance to Main = ' + fmt2(pathInfo.distMain) + ' m (' + fmt2(pathInfo.mainArrivalSec * 1000) + ' ms arrival)<br>' +
+        '  Distance to Sub  = ' + fmt2(pathInfo.distSub) + ' m (' + fmt2(pathInfo.subArrivalSec * 1000) + ' ms arrival)<br>' +
+        '  Path difference  = ' + fmt2(pathInfo.pathDiff) + ' m (' + fmt2(pathInfo.offsetMs) + ' ms)<br>' +
+        '  <em>First arrival: ' + (pathInfo.arrivedFirst === 'main' ? 'Main' : 'Sub') + '</em><br><br>' +
+        '<strong>Phase Analysis @ fc = ' + fmt2(fc) + ' Hz:</strong><br>' +
+        '  Main phase @ fc    = <span class="inline-primary">' + fmt2(mainWrapped) + '°</span><br>' +
+        '  Sub phase @ fc     = <span class="inline-primary">' + fmt2(subWrapped) + '°</span><br>' +
+        '  Phase diff (Main − Sub) = <span class="inline-primary">' + fmt2(phaseDiffWrapped) + '°</span><br><br>' +
+        '<strong>Delay Recommendations:</strong><br>' +
+        'Electronic delay = <span class="inline-primary">' + fmt2(secToMs(firstNoApf.delaySec)) + ' ms on ' + (firstNoApf.target === 'sub' ? 'Sub' : 'Main') + '</span><br>' +
+        'Best-side recommendation = ' + fmt2(secToMs(recNoApf.delaySec)) + ' ms on ' + (recNoApf.target === 'sub' ? 'Sub' : 'Main') + '<br>' +
+        'Final residual at fc (delay only) = ' + fmt2(residualFinal) + '°';
+
+      lastPlotData = {
+        freqsPlot,
+        apPlotDeg: new Array(pts).fill(0),
+        mainPlotDeg,
+        subPlotDeg,
+        mainBaseDeg: mainPlotDeg.slice(),
+        subBaseDeg: subPlotDeg.slice(),
+        mainPostBaseDeg: mainPlotDeg.slice(),
+        subPostBaseDeg: subPlotDeg.slice(),
+        mainPostDeg: mainPlotDeg.slice(),
+        subPostDeg: subPlotDeg.slice(),
+        mainMagPlot,
+        subMagPlot,
+        subCohPlot,
+        subMagPlotMasked,
+        subPhaseMask: subKeepMask,
+        exact: {
+          fc,
+          applyMain: false,
+          applySub: false,
+          mainAtFcRad,
+          subAtFcRad,
+          tau,
+          tauNoApf: tau,
+          phaseCorrectionDeg: -2*Math.PI*fc*tau*180/Math.PI,
+          residualAtFc: residualFinal
+        }
+      };
+      updateDelayPreview();
       return;
     }
 
@@ -2783,6 +2919,16 @@ bindIf(elById('plotUseApf'), 'change', ()=>{
   updateDelayPreview();
 });
 
+bindIf(elById('delayOnlyBtn'), 'click', ()=>{
+  const active = !isDelayOnlyMode();
+  setDelayOnlyMode(active);
+  if(mainParsed && subParsed && runBtn && typeof runBtn.onclick === 'function'){
+    runBtn.onclick();
+  } else if(lastPlotData && lastPlotData.exact){
+    updateDelayPreview();
+  }
+});
+
 bindIf(elById('useCohWeighting'), 'change', ()=>{
   // Removed auto-run - user must press Plot button
   // if(lastPlotData && runBtn && typeof runBtn.onclick === 'function' && mainParsed && subParsed){
@@ -3011,6 +3157,10 @@ bindIf(elById('apfModel'), 'change', ()=>{
 
 // Initialize path offset and Q range on load
 setTimeout(()=>{
+  setDelayOnlyMode(true);
+  if(elById('plotMinHz')) elById('plotMinHz').value = '20';
+  if(elById('plotMaxHz')) elById('plotMaxHz').value = '20000';
+  getPlotScaleRange();
   calculatePathOffset();
   const modelKey = elById('apfModel')?.value || 'parametric';
   updateQRangeForModel(modelKey);
