@@ -272,6 +272,24 @@
 </div>
 <div id="tauRecInfo" class="small" style="margin-top:6px"></div>
 
+<div class="row compact-row" style="margin-top:10px">
+  <strong class="small">Measured (real world):</strong>
+  <label class="small">Delay used (ms): <input id="measuredDelayMs" type="number" step="0.01" min="0" style="width:90px"></label>
+  <label class="small">Applied to:
+    <select id="measuredTarget">
+      <option value="sub" selected>Sub</option>
+      <option value="main">Main</option>
+    </select>
+  </label>
+  <label class="small">Notes: <input id="measuredNotes" type="text" style="width:260px"></label>
+</div>
+<div class="row compact-row">
+  <button id="saveSessionBtn" type="button">Save</button>
+  <button id="loadSessionBtn" type="button">Load</button>
+  <input id="loadSessionFile" class="file-input-hidden" type="file" accept=".json,application/json">
+  <span id="sessionStatus" class="small"></span>
+</div>
+
 <div class="debug" id="debug"></div>
 <script>
 /* Utilities */
@@ -621,19 +639,6 @@ function calculatePathOffset() {
   const pathOffsetEl = elById('pathOffsetMs');
   if (pathOffsetEl) {
     pathOffsetEl.textContent = offsetMs.toFixed(2) + ' ms';
-  }
-  
-  // Auto-check the appropriate first arrival checkbox
-  const mainEl = elById('arriveMain');
-  const subEl = elById('arriveSub');
-  if (mainEl && subEl) {
-    if (arrivedFirst === 'main') {
-      mainEl.checked = true;
-      subEl.checked = false;
-    } else {
-      mainEl.checked = false;
-      subEl.checked = true;
-    }
   }
   
   return {
@@ -1145,12 +1150,15 @@ function getPhaseAtTraceKey(key, idx){
 }
 
 function getToggleState(){
+  const target = getSelectedDelayTarget();
   return {
     showAP: document.getElementById('showAP') ? document.getElementById('showAP').checked : false,
     showMain: document.getElementById('showMain') ? document.getElementById('showMain').checked : false,
     showSub: document.getElementById('showSub') ? document.getElementById('showSub').checked : false,
-    showMainPost: document.getElementById('showMainPost') ? document.getElementById('showMainPost').checked : false,
-    showSubPost: document.getElementById('showSubPost') ? document.getElementById('showSubPost').checked : false,
+    showMainPost: target === 'main' && !!document.getElementById('showMainPost')?.checked,
+    showSubPost: target === 'sub' && !!document.getElementById('showSubPost')?.checked,
+    showMainPostDelay: target === 'main' && !!document.getElementById('showMainPostDelay')?.checked,
+    showSubPostDelay: target === 'sub' && !!document.getElementById('showSubPostDelay')?.checked,
     showCombined: document.getElementById('showCombined') ? document.getElementById('showCombined').checked : false
   };
 }
@@ -1184,6 +1192,12 @@ function enforceFirstArrivalSelection(changed){
   if(!mainEl.checked && !subEl.checked){
     subEl.checked = true;
   }
+}
+
+function syncDelayTargetToFirstArrival(){
+  const target = getFirstArrivalTarget();
+  const el = document.querySelector('input[name="delayTarget"][value="' + target + '"]');
+  if(el) el.checked = true;
 }
 
 function elById(id){
@@ -1553,7 +1567,7 @@ function applyManualApfParams(f0, q){
     '  Distance to Main = ' + fmt2(pathInfo.distMain) + ' m (' + fmt2(pathInfo.mainArrivalSec * 1000) + ' ms arrival)\n' +
     '  Distance to Sub  = ' + fmt2(pathInfo.distSub) + ' m (' + fmt2(pathInfo.subArrivalSec * 1000) + ' ms arrival)\n' +
     '  Path difference  = ' + fmt2(pathInfo.pathDiff) + ' m (' + fmt2(pathInfo.offsetMs) + ' ms)\n' +
-    '  First arrival: ' + (pathInfo.arrivedFirst === 'main' ? 'Main' : 'Sub') + '\n\n' +
+    '  First arrival: ' + (getFirstArrivalTarget() === 'main' ? 'Main' : 'Sub') + '\n\n' +
     'Phase-only delay = ' + fmt2(secToMs(tauPhaseOnly)) + ' ms\n' +
     'First-arrival time offset (with APF) = ' + fmt2(secToMs(firstWithApf.delaySec)) + ' ms on ' + (firstWithApf.target === 'sub' ? 'Sub' : 'Main') + '\n' +
     'First-arrival time offset (APF bypassed) = ' + fmt2(secToMs(firstNoApf.delaySec)) + ' ms on ' + (firstNoApf.target === 'sub' ? 'Sub' : 'Main') + '\n' +
@@ -1568,6 +1582,9 @@ function updateDelayPreview(){
   if(!lastPlotData) return;
   const freqs = lastPlotData.freqsPlot;
   const target = getSelectedDelayTarget();
+  document.querySelectorAll('[data-trace-target]').forEach(el=>{
+    el.style.display = el.dataset.traceTarget === target ? '' : 'none';
+  });
   const bypass = !isPlotApfEnabled();
   const bypassDelay = !isPlotDelayEnabled();
   syncBypassWithPlotToggles();
@@ -1584,11 +1601,9 @@ function updateDelayPreview(){
   for(let i=0;i<freqs.length;i++){
     const shiftDeg = -360 * freqs[i] * effectiveDelaySec;
     if(target === 'sub'){
-      subPlot[i] = subPlot[i] + shiftDeg;
-      subPost[i] = subPost[i] + shiftDeg;
+      if(subPost[i] !== null && subPost[i] !== undefined) subPost[i] += shiftDeg;
     } else {
-      mainPlot[i] = mainPlot[i] + shiftDeg;
-      mainPost[i] = mainPost[i] + shiftDeg;
+      if(mainPost[i] !== null && mainPost[i] !== undefined) mainPost[i] += shiftDeg;
     }
   }
 
@@ -1841,12 +1856,16 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
   const subPlot = plotData.subPlotDeg;
   const mainPostPlot = plotData.mainPostDeg;
   const subPostPlot = plotData.subPostDeg;
+  const mainApfPlot = isPlotApfEnabled() ? plotData.mainPostBaseDeg : plotData.mainBaseDeg;
+  const subApfPlot = isPlotApfEnabled() ? plotData.subPostBaseDeg : plotData.subBaseDeg;
   const smoothOct = Math.max(0, parseFloat(document.getElementById('smoothOct')?.value) || 0);
   const apPlotSm = smoothLogFreq(freqsPlot, apPlot, smoothOct);
   const mainPlotSm = smoothLogFreq(freqsPlot, mainPlot, smoothOct);
   const subPlotSm = smoothLogFreq(freqsPlot, subPlot, smoothOct);
   const mainPostPlotSm = smoothLogFreq(freqsPlot, mainPostPlot, smoothOct);
   const subPostPlotSm = smoothLogFreq(freqsPlot, subPostPlot, smoothOct);
+  const mainApfPlotSm = smoothLogFreq(freqsPlot, mainApfPlot, smoothOct);
+  const subApfPlotSm = smoothLogFreq(freqsPlot, subApfPlot, smoothOct);
 
   // Recompute sub mask fresh from controls so any control change is reflected immediately.
   const subMaskForPhase = buildSubMask(
@@ -1865,6 +1884,7 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
     smoothOct
   );
   const subPostPlotSmMasked = applyKeepMask(subPostPlotSm, subMaskForPhase);
+  const subApfPlotSmMasked = applyKeepMask(subApfPlotSm, subMaskForPhase);
   const subPlotSmMasked = applyKeepMask(subPlotSm, subMaskForPhase);
 
   const combinedRaw = new Array(freqsPlot.length);
@@ -1903,8 +1923,10 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
   const apShift = apPlotSm.map(v=>(v !== null && v !== undefined && isFinite(v)) ? (v - refAtFc) : null);
   const mainShift = mainPlotSm.map(v=>(v !== null && v !== undefined && isFinite(v)) ? (v - refAtFc) : null);
   const subShift = subPlotSmMasked.map(v=>(v !== null && v !== undefined && isFinite(v)) ? (v - refAtFc) : null);
-  const mainPostShift = mainPostPlotSm.map(v=>(v !== null && v !== undefined && isFinite(v)) ? (v - refAtFc) : null);
-  const subPostShift = subPostPlotSmMasked.map(v=>(v !== null && v !== undefined && isFinite(v)) ? (v - refAtFc) : null);
+  const mainPostShift = mainApfPlotSm.map(v=>(v !== null && v !== undefined && isFinite(v)) ? (v - refAtFc) : null);
+  const subPostShift = subApfPlotSmMasked.map(v=>(v !== null && v !== undefined && isFinite(v)) ? (v - refAtFc) : null);
+  const mainPostDelayShift = mainPostPlotSm.map(v=>(v !== null && v !== undefined && isFinite(v)) ? (v - refAtFc) : null);
+  const subPostDelayShift = subPostPlotSmMasked.map(v=>(v !== null && v !== undefined && isFinite(v)) ? (v - refAtFc) : null);
   const combinedShift = combinedRaw.map(v=>(v !== null && v !== undefined && isFinite(v)) ? (v - refAtFc) : null);
 
   let apPlotDisp = phaseDisplayArray(apShift, phaseMode);
@@ -1912,6 +1934,8 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
   let subPlotDisp = phaseDisplayArray(subShift, phaseMode);
   let mainPostDisp = phaseDisplayArray(mainPostShift, phaseMode);
   let subPostDisp = phaseDisplayArray(subPostShift, phaseMode);
+  let mainPostDelayDisp = phaseDisplayArray(mainPostDelayShift, phaseMode);
+  let subPostDelayDisp = phaseDisplayArray(subPostDelayShift, phaseMode);
   const combinedWrapped = combinedShift.map(v => (v !== null && v !== undefined && isFinite(v)) ? wrapDeg180(v) : null);
   let combinedDisp = (phaseMode === 'wrapped')
     ? combinedWrapped
@@ -1920,6 +1944,7 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
   // Sub phase already masked upstream; re-apply to display arrays to catch wrap/shift artefacts.
   subPlotDisp = applyKeepMask(subPlotDisp, subMaskForPhase);
   subPostDisp = applyKeepMask(subPostDisp, subMaskForPhase);
+  subPostDelayDisp = applyKeepMask(subPostDelayDisp, subMaskForPhase);
 
   function finiteOnly(arr){
     if(!arr) return [];
@@ -1937,6 +1962,8 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
     toggles.showSub ? finiteOnly(subPlotDisp) : [],
     toggles.showMainPost ? finiteOnly(mainPostDisp) : [],
     toggles.showSubPost ? finiteOnly(subPostDisp) : [],
+    toggles.showMainPostDelay ? finiteOnly(mainPostDelayDisp) : [],
+    toggles.showSubPostDelay ? finiteOnly(subPostDelayDisp) : [],
     toggles.showCombined ? finiteOnly(combinedDisp) : []
   );
 
@@ -2055,6 +2082,14 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
     drawSeries(subPostDisp, '#eb34d8', 2, []);
   }
 
+  if(toggles.showMainPostDelay){
+    drawSeries(mainPostDelayDisp, '#ff9900', 2.2, [7,3]);
+  }
+
+  if(toggles.showSubPostDelay){
+    drawSeries(subPostDelayDisp, '#ff9900', 2.2, [7,3]);
+  }
+
   if(toggles.showCombined){
     drawSeries(combinedDisp, '#34d5eb', 2.2, []);
   }
@@ -2075,6 +2110,8 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
       sub: subPlotDisp,
       mainPost: mainPostDisp,
       subPost: subPostDisp,
+      mainPostDelay: mainPostDelayDisp,
+      subPostDelay: subPostDelayDisp,
       sum: combinedDisp
     },
     series: [
@@ -2083,6 +2120,8 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
       {key:'sub', label:'Sub original', color:'#eb8334', show: !!toggles.showSub, values: subPlotDisp},
       {key:'mainPost', label:'Main post-APF', color:'#2a82c9', show: !!toggles.showMainPost, values: mainPostDisp},
       {key:'subPost', label:'Sub post-APF', color:'#eb34d8', show: !!toggles.showSubPost, values: subPostDisp},
+      {key:'mainPostDelay', label:'Main post-delay', color:'#ff9900', show: !!toggles.showMainPostDelay, values: mainPostDelayDisp},
+      {key:'subPostDelay', label:'Sub post-delay', color:'#ff9900', show: !!toggles.showSubPostDelay, values: subPostDelayDisp},
       {key:'sum', label:'Estimated sum trace', color:'#34d5eb', show: !!toggles.showCombined, values: combinedDisp}
     ]
   };
@@ -2109,8 +2148,10 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
   const apAtFcCont = interpLinear(freqsPlot, apPlotSm, fc) - refAtFc;
   const mainAtFcCont = interpLinear(freqsPlot, mainPlotSm, fc) - refAtFc;
   const subAtFcCont = interpLinear(freqsPlot, subPlotSm, fc) - refAtFc;
-  const mainPostAtFcCont = interpLinear(freqsPlot, mainPostPlotSm, fc) - refAtFc;
-  const subPostAtFcCont = interpLinear(freqsPlot, subPostPlotSm, fc) - refAtFc;
+  const mainPostAtFcCont = interpLinear(freqsPlot, mainApfPlotSm, fc) - refAtFc;
+  const subPostAtFcCont = interpLinear(freqsPlot, subApfPlotSm, fc) - refAtFc;
+  const mainPostDelayAtFcCont = interpLinear(freqsPlot, mainPostPlotSm, fc) - refAtFc;
+  const subPostDelayAtFcCont = interpLinear(freqsPlot, subPostPlotSm, fc) - refAtFc;
   const combinedAtFcCont = interpLinear(freqsPlot, combinedRaw, fc) - refAtFc;
 
   // Alignment math should be based on unsmoothed phase.
@@ -2122,6 +2163,8 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
   const subAtFcDisp = phaseValForDisplay(subAtFcCont);
   const mainPostAtFcDisp = phaseValForDisplay(mainPostAtFcCont);
   const subPostAtFcDisp = phaseValForDisplay(subPostAtFcCont);
+  const mainPostDelayAtFcDisp = phaseValForDisplay(mainPostDelayAtFcCont);
+  const subPostDelayAtFcDisp = phaseValForDisplay(subPostDelayAtFcCont);
   const combinedAtFcDisp = phaseValForDisplay(combinedAtFcCont);
 
   function drawMarker(x,y,color){
@@ -2140,12 +2183,14 @@ function drawPlotFromData(plotData, toggles, fc, resMode){
   if(toggles.showSub){  const p = xyFreq(fc, subAtFcDisp);  pushMarker(p.x,p.y,'#eb8334','Sub original', subAtFcDisp); }
   if(toggles.showMainPost){ const p = xyFreq(fc, mainPostAtFcDisp); pushMarker(p.x,p.y,'#2a82c9','Main post-APF', mainPostAtFcDisp); }
   if(toggles.showSubPost){  const p = xyFreq(fc, subPostAtFcDisp);  pushMarker(p.x,p.y,'#eb34d8','Sub post-APF', subPostAtFcDisp); }
+  if(toggles.showMainPostDelay){ const p = xyFreq(fc, mainPostDelayAtFcDisp); pushMarker(p.x,p.y,'#ff9900','Main post-delay', mainPostDelayAtFcDisp); }
+  if(toggles.showSubPostDelay){ const p = xyFreq(fc, subPostDelayAtFcDisp); pushMarker(p.x,p.y,'#ff9900','Sub post-delay', subPostDelayAtFcDisp); }
   if(toggles.showAP){ const p = xyFreq(fc, apAtFcDisp); pushMarker(p.x,p.y,'#b3b3b3','AP phase', apAtFcDisp); }
   if(toggles.showCombined){ const p = xyFreq(fc, combinedAtFcDisp); pushMarker(p.x,p.y,'#34d5eb','Estimated sum trace', combinedAtFcDisp); }
 
   // footer text (same math basis used by markers)
   const footerResidual = wrapDeg180(mainPostAtFcRawCont - subPostAtFcRawCont);
-  const footerText = 'At fc = ' + fmt2(fc) + ' Hz: Main post = ' + fmt2(mainPostAtFcDisp) + '°  Sub post = ' + fmt2(subPostAtFcDisp) + '°  Δ = ' + fmt2(footerResidual) + '°';
+  const footerText = 'At fc = ' + fmt2(fc) + ' Hz: Main post = ' + fmt2(mainPostDelayAtFcDisp) + '°  Sub post = ' + fmt2(subPostDelayAtFcDisp) + '°  Δ = ' + fmt2(footerResidual) + '°';
   ctx.fillStyle='#eee'; ctx.textAlign='center';
   ctx.fillText(footerText, w/2, h - 8);
 
@@ -2207,6 +2252,7 @@ function buildTraceToggles(traces, defaults){
   traces.forEach(t=>{
     if(!t.present) return;
     const lab = document.createElement('label');
+    if(t.target) lab.dataset.traceTarget = t.target;
     const chk = document.createElement('input');
     chk.type = 'checkbox';
     chk.id = t.id;
@@ -2218,6 +2264,7 @@ function buildTraceToggles(traces, defaults){
 
     const item = document.createElement('div');
     item.className = 'item';
+    if(t.target) item.dataset.traceTarget = t.target;
     const sw = document.createElement('span');
     sw.className = 'swatch';
     sw.style.background = t.color;
@@ -2233,6 +2280,19 @@ function buildTraceToggles(traces, defaults){
   });
   legendRow.style.display = 'flex';
   legendRow.setAttribute('aria-hidden','false');
+}
+
+function buildPlotTraceToggles(applyMain, applySub, showAp){
+  buildTraceToggles([
+    {id:'showAP', label:'AP phase', color:'#b3b3b3', present:showAp},
+    {id:'showMain', label:'Main original', color:'#58eb34', present:true},
+    {id:'showSub', label:'Sub original', color:'#eb8334', present:true},
+    {id:'showMainPost', label:'Main post-APF', color:'#2a82c9', present:applyMain, target:'main'},
+    {id:'showSubPost', label:'Sub post-APF', color:'#eb34d8', present:applySub, target:'sub'},
+    {id:'showMainPostDelay', label:'Main post-delay', color:'#ff9900', present:true, target:'main'},
+    {id:'showSubPostDelay', label:'Sub post-delay', color:'#ff9900', present:true, target:'sub'},
+    {id:'showCombined', label:'Estimated sum trace', color:'#34d5eb', present:true}
+  ], {});
 }
 
 function renderOriginalPreviewIfReady(){
@@ -2299,19 +2359,7 @@ function renderOriginalPreviewIfReady(){
     }
   };
 
-  const traces = [
-    {id:'showAP', label:'AP phase', color:'#b3b3b3', present:false},
-    {id:'showMain', label:'Main original', color:'#58eb34', present:true},
-    {id:'showSub', label:'Sub original', color:'#eb8334', present:true},
-    {id:'showMainPost', label:'Main post-APF', color:'#2a82c9', present:false},
-    {id:'showSubPost', label:'Sub post-APF', color:'#eb34d8', present:false},
-    {id:'showCombined', label:'Estimated sum trace', color:'#34d5eb', present:true}
-  ];
-  buildTraceToggles(traces, {
-    showMain: true,
-    showSub: true,
-    showCombined: true
-  });
+  buildPlotTraceToggles(false, false, false);
 
   outEl.textContent = 'Original traces loaded. Press Plot to solve APF and delay.';
   debugEl.textContent = 'Preview mode: showing original traces with coherence-gated sub magnitude above pass band.';
@@ -2335,6 +2383,7 @@ if(fileMainEl) fileMainEl.onchange = ()=> {
     return;
   }
   setFileStatus(mainInfo, f.name, 'selected');
+  mainFileName = f.name;
   readFile(f, parsed=>{
     if(!parsed){
       mainParsed = null;
@@ -2354,6 +2403,7 @@ if(fileSubEl) fileSubEl.onchange = ()=> {
     return;
   }
   setFileStatus(subInfo, f.name, 'selected');
+  subFileName = f.name;
   readFile(f, parsed=>{
     if(!parsed){
       subParsed = null;
@@ -2483,7 +2533,7 @@ if(runBtn) runBtn.onclick = ()=> {
         '  Distance to Main = ' + fmt2(pathInfo.distMain) + ' m (' + fmt2(pathInfo.mainArrivalSec * 1000) + ' ms arrival)<br>' +
         '  Distance to Sub  = ' + fmt2(pathInfo.distSub) + ' m (' + fmt2(pathInfo.subArrivalSec * 1000) + ' ms arrival)<br>' +
         '  Path difference  = ' + fmt2(pathInfo.pathDiff) + ' m (' + fmt2(pathInfo.offsetMs) + ' ms)<br>' +
-        '  <em>First arrival: ' + (pathInfo.arrivedFirst === 'main' ? 'Main' : 'Sub') + '</em><br><br>' +
+        '  <em>First arrival: ' + (getFirstArrivalTarget() === 'main' ? 'Main' : 'Sub') + '</em><br><br>' +
         '<strong>Phase Analysis @ fc = ' + fmt2(fc) + ' Hz:</strong><br>' +
         '  Main phase @ fc    = <span class="inline-primary">' + fmt2(mainWrapped) + '°</span><br>' +
         '  Sub phase @ fc     = <span class="inline-primary">' + fmt2(subWrapped) + '°</span><br>' +
@@ -2521,6 +2571,7 @@ if(runBtn) runBtn.onclick = ()=> {
           residualAtFc: residualFinal
         }
       };
+      buildPlotTraceToggles(false, false, false);
       updateDelayPreview();
       return;
     }
@@ -2801,7 +2852,7 @@ if(runBtn) runBtn.onclick = ()=> {
       '  Distance to Main = ' + fmt2(pathInfo.distMain) + ' m (' + fmt2(pathInfo.mainArrivalSec * 1000) + ' ms arrival)<br>' +
       '  Distance to Sub  = ' + fmt2(pathInfo.distSub) + ' m (' + fmt2(pathInfo.subArrivalSec * 1000) + ' ms arrival)<br>' +
       '  Path difference  = ' + fmt2(pathInfo.pathDiff) + ' m (' + fmt2(pathInfo.offsetMs) + ' ms)<br>' +
-      '  <em>First arrival: ' + (pathInfo.arrivedFirst === 'main' ? 'Main' : 'Sub') + '</em><br>' +
+      '  <em>First arrival: ' + (getFirstArrivalTarget() === 'main' ? 'Main' : 'Sub') + '</em><br>' +
       '  <br><br>' +
       '<strong>Phase Analysis @ fc = ' + fmt2(fc) + ' Hz:</strong><br>' +
       '  Main phase @ fc    = <span class="inline-primary">' + fmt2(wrapDeg180(mainWrapped)) + '°</span><br>' +
@@ -2873,23 +2924,7 @@ if(runBtn) runBtn.onclick = ()=> {
     document.getElementById('tauRecInfo').textContent = formatFirstArrivalDelayText(tau, tauNoApf);
     document.getElementById('undoDelayBtn').disabled = false;
 
-    // build toggles dynamically and legend based on which traces exist
-    const traces = [
-      {id:'showAP', label:'AP phase', color:'#b3b3b3', present:true},
-      {id:'showMain', label:'Main', color:'#58eb34', present:true},
-      {id:'showSub', label:'Sub', color:'#eb8334', present:true},
-      {id:'showMainPost', label:'Main Post', color:'#2a82c9', present: applyMain},
-      {id:'showSubPost', label:'Sub Post', color:'#eb34d8', present: applySub},
-      {id:'showCombined', label:'Estimated sum trace', color:'#34d5eb', present: true}
-    ];
-    buildTraceToggles(traces, {
-      showAP: true,
-      showMain: true,
-      showSub: true,
-      showMainPost: true,
-      showSubPost: true,
-      showCombined: true
-    });
+    buildPlotTraceToggles(applyMain, applySub, true);
 
     // initial draw using current toggles (all present toggles default to checked)
     updateDelayPreview();
@@ -3028,8 +3063,7 @@ bindIf(elById('sr'), 'input', ()=>{
   updateDelayPreview();
 });
 
-document.querySelectorAll('input[name="delayTarget"]').forEach(el=>{
-  el.addEventListener('change', ()=>{
+function updateForDelayTargetChange(){
     if(lastPlotData && lastPlotData.exact && !(elById('fixDelay') && elById('fixDelay').checked)){
       const bypass = !isPlotApfEnabled();
       const recTau = bypass ? lastPlotData.exact.tauNoApf : lastPlotData.exact.tau;
@@ -3044,11 +3078,15 @@ document.querySelectorAll('input[name="delayTarget"]').forEach(el=>{
       }
     }
     updateDelayPreview();
-  });
+}
+
+document.querySelectorAll('input[name="delayTarget"]').forEach(el=>{
+  el.addEventListener('change', updateForDelayTargetChange);
 });
 
 bindIf(elById('arriveMain'), 'change', ()=>{
   enforceFirstArrivalSelection('main');
+  syncDelayTargetToFirstArrival();
   // Removed auto-run - user must press Plot button
   // if(lastPlotData && runBtn && typeof runBtn.onclick === 'function' && mainParsed && subParsed){
   //   runBtn.onclick();
@@ -3072,6 +3110,8 @@ bindIf(elById('arriveMain'), 'change', ()=>{
 
 bindIf(elById('arriveSub'), 'change', ()=>{
   enforceFirstArrivalSelection('sub');
+  syncDelayTargetToFirstArrival();
+  syncDelayTargetToFirstArrival();
   // Removed auto-run - user must press Plot button
   // if(lastPlotData && runBtn && typeof runBtn.onclick === 'function' && mainParsed && subParsed){
   //   runBtn.onclick();
@@ -3131,17 +3171,22 @@ bindIf(elById('applyApfBtn'), 'click', ()=>{
 });
 
 // Distance and path offset handlers
-bindIf(elById('distMain'), 'input', ()=>{
-  calculatePathOffset();
-});
-
-bindIf(elById('distSub'), 'input', ()=>{
-  calculatePathOffset();
-});
-
-bindIf(elById('speedSound'), 'input', ()=>{
-  calculatePathOffset();
-});
+function updatePathOffset(){
+  const previousTarget = getSelectedDelayTarget();
+  const targetFollowedFirstArrival = previousTarget === getFirstArrivalTarget();
+  const pathInfo = calculatePathOffset();
+  const mainEl = elById('arriveMain');
+  const subEl = elById('arriveSub');
+  if(mainEl && subEl){
+    mainEl.checked = pathInfo.arrivedFirst === 'main';
+    subEl.checked = pathInfo.arrivedFirst === 'sub';
+    if(targetFollowedFirstArrival) syncDelayTargetToFirstArrival();
+  }
+  if(getSelectedDelayTarget() !== previousTarget) updateForDelayTargetChange();
+}
+bindIf(elById('distMain'), 'input', updatePathOffset);
+bindIf(elById('distSub'), 'input', updatePathOffset);
+bindIf(elById('speedSound'), 'input', updatePathOffset);
 
 // APF Model selection handler
 bindIf(elById('apfModel'), 'change', ()=>{
@@ -3155,13 +3200,143 @@ bindIf(elById('apfModel'), 'change', ()=>{
   }
 });
 
+/* Session save/load */
+var mainFileName = '', subFileName = '';
+const SESSION_VERSION = 1;
+const SESSION_FIELDS = ['distMain','distSub','speedSound','fc','band','fmin','fmax','qmin','qmax','applyTo','apfModel','delayMs','sr','smoothOct','cohThreshold','mainGainDb','subGainDb','subMaxHz'];
+
+function setSessionStatus(msg){
+  const el = elById('sessionStatus');
+  if(el) el.textContent = msg;
+}
+
+function buildSession(){
+  const fields = {};
+  SESSION_FIELDS.forEach(id=>{ const el = elById(id); if(el) fields[id] = el.value; });
+  const delayOnly = isDelayOnlyMode();
+  const exact = lastPlotData && lastPlotData.exact;
+  let result = null;
+  if(exact){
+    const tau = delayOnly ? exact.tauNoApf : exact.tau;
+    const rec = getDelayForFirstArrival(tau);
+    result = {
+      fcHz: exact.fc,
+      tauSec: exact.tau,
+      tauNoApfSec: exact.tauNoApf,
+      recommendedDelayMs: secToMs(rec.delaySec),
+      recommendedTarget: rec.target,
+      apf: delayOnly ? null : {
+        model: elById('apfModel') ? elById('apfModel').value : null,
+        f0Hz: parseFloat(elById('editF0') ? elById('editF0').value : ''),
+        q: parseFloat(elById('editQ') ? elById('editQ').value : '')
+      },
+      summaryText: outEl.innerText
+    };
+  }
+  const measuredRaw = parseFloat(elById('measuredDelayMs').value);
+  return {
+    app: 'APF Calc',
+    version: SESSION_VERSION,
+    savedAt: new Date().toISOString(),
+    delayOnly,
+    fields,
+    firstArrival: getFirstArrivalTarget(),
+    delayTarget: getSelectedDelayTarget(),
+    traces: {
+      main: { fileName: mainFileName, headerTokens: mainParsed.headerTokens, cols: mainParsed.cols },
+      sub: { fileName: subFileName, headerTokens: subParsed.headerTokens, cols: subParsed.cols }
+    },
+    distances: {
+      mainM: parseFloat(elById('distMain').value),
+      subM: parseFloat(elById('distSub').value)
+    },
+    result,
+    measured: {
+      delayMs: isFinite(measuredRaw) ? measuredRaw : null,
+      target: elById('measuredTarget').value,
+      notes: elById('measuredNotes').value
+    }
+  };
+}
+
+bindIf(elById('saveSessionBtn'), 'click', ()=>{
+  if(!mainParsed || !subParsed){ setSessionStatus('Load both traces before saving.'); return; }
+  const blob = new Blob([JSON.stringify(buildSession())], {type:'application/json'});
+  const stamp = new Date().toISOString().replace(/[:T]/g,'-').slice(0,19);
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'apf-alignment-' + stamp + '.json';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
+  setSessionStatus('Saved ' + a.download);
+});
+
+function isValidTrace(t){
+  return !!t && Array.isArray(t.cols) && t.cols.length >= 2 && t.cols.every(Array.isArray) && Array.isArray(t.headerTokens);
+}
+
+function applySession(s){
+  if(!s || s.app !== 'APF Calc' || !s.traces || !isValidTrace(s.traces.main) || !isValidTrace(s.traces.sub)){
+    throw new Error('Not a valid APF Calc session file.');
+  }
+  mainParsed = {headerTokens: s.traces.main.headerTokens, cols: s.traces.main.cols};
+  subParsed = {headerTokens: s.traces.sub.headerTokens, cols: s.traces.sub.cols};
+  mainFileName = String(s.traces.main.fileName || '');
+  subFileName = String(s.traces.sub.fileName || '');
+  setFileStatus(mainInfo, mainFileName || 'Main (loaded)', 'loaded');
+  setFileStatus(subInfo, subFileName || 'Sub (loaded)', 'loaded');
+
+  setDelayOnlyMode(!!s.delayOnly);
+  const f = s.fields || {};
+  if(f.apfModel && elById('apfModel')){ elById('apfModel').value = f.apfModel; updateQRangeForModel(f.apfModel); }
+  Object.keys(f).forEach(id=>{
+    if(id === 'apfModel' || id === 'delayMs' || !SESSION_FIELDS.includes(id)) return;
+    const el = elById(id);
+    if(el) el.value = f[id];
+  });
+  if(s.firstArrival === 'main' && elById('arriveMain')){ elById('arriveMain').checked = true; enforceFirstArrivalSelection('main'); }
+  else { elById('arriveSub').checked = true; enforceFirstArrivalSelection('sub'); }
+  const tgt = document.querySelector('input[name="delayTarget"][value="' + (s.delayTarget === 'main' ? 'main' : 'sub') + '"]');
+  if(tgt) tgt.checked = true;
+  calculatePathOffset();
+
+  renderOriginalPreviewIfReady();
+  if(s.result && runBtn && typeof runBtn.onclick === 'function') runBtn.onclick();
+  if(f.delayMs !== undefined && elById('delayMs')){ elById('delayMs').value = f.delayMs; updateDelayPreview(); }
+
+  const m = s.measured || {};
+  elById('measuredDelayMs').value = (m.delayMs === null || m.delayMs === undefined) ? '' : m.delayMs;
+  elById('measuredTarget').value = m.target === 'main' ? 'main' : 'sub';
+  elById('measuredNotes').value = m.notes || '';
+}
+
+bindIf(elById('loadSessionBtn'), 'click', ()=>{ elById('loadSessionFile').click(); });
+bindIf(elById('loadSessionFile'), 'change', (ev)=>{
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if(!file) return;
+  const r = new FileReader();
+  r.onload = ()=>{
+    try {
+      applySession(JSON.parse(r.result));
+      setSessionStatus('Loaded ' + file.name);
+    } catch(err) {
+      setSessionStatus('Load failed: ' + (err && err.message ? err.message : String(err)));
+    }
+  };
+  r.onerror = ()=> setSessionStatus('Load failed: could not read file.');
+  r.readAsText(file);
+});
+
 // Initialize path offset and Q range on load
 setTimeout(()=>{
   setDelayOnlyMode(true);
   if(elById('plotMinHz')) elById('plotMinHz').value = '20';
   if(elById('plotMaxHz')) elById('plotMaxHz').value = '20000';
   getPlotScaleRange();
-  calculatePathOffset();
+  updatePathOffset();
   const modelKey = elById('apfModel')?.value || 'parametric';
   updateQRangeForModel(modelKey);
   loadDevMeasurements();
@@ -3194,8 +3369,8 @@ function updateReadoutFromPhaseMouse(mx, my){
   }
   if(!best || bestDy > 16) return;
   const phaseVal = best.values[idx];
-  const magKey = (best.key === 'main' || best.key === 'mainPost') ? 'main' :
-    ((best.key === 'sub' || best.key === 'subPost') ? 'sub' :
+  const magKey = (best.key === 'main' || best.key === 'mainPost' || best.key === 'mainPostDelay') ? 'main' :
+    ((best.key === 'sub' || best.key === 'subPost' || best.key === 'subPostDelay') ? 'sub' :
     (best.key === 'sum' ? 'sum' : null));
   const magVal = magKey ? getMagnitudeAtTraceKey(magKey, idx) : null;
   setPlotReadout(formatReadout(best.label, r.freqs[idx], phaseVal, magVal));
